@@ -1,6 +1,7 @@
 package dev.cryss.telegram_bot_ollama.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.cryss.telegram_bot_ollama.tools.CostsDataTools;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.log4j.Log4j2;
 import org.json.JSONObject;
@@ -18,6 +19,8 @@ public class ChatService {
 
     private final OllamaChatModel chatModel;
 
+    private final CostsDataTools costsDataTools;
+
     public String ask(String prompt){
 
         MessageWindowChatMemory windowChatMemory = MessageWindowChatMemory
@@ -34,6 +37,7 @@ public class ChatService {
             String response = ChatClient.create (chatModel)
                     .prompt (prompt)
                     .advisors (new SimpleLoggerAdvisor (), chatMemoryAdvisor)
+                    .tools (costsDataTools)
                     .call ()
                     .content ();
 

@@ -9,5 +9,4 @@ public class TempCost {
     public Integer installmentTimes;
     public String category;
     public String paymentMode;
-    public LocalDate date = LocalDate.now();
 }
