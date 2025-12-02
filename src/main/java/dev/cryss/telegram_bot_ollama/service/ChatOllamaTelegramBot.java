@@ -14,9 +14,13 @@ import org.telegram.telegrambots.meta.api.objects.Update;
 import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 
 import java.io.IOException;
+import java.lang.reflect.Array;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -36,9 +40,16 @@ public class ChatOllamaTelegramBot extends TelegramLongPollingBot {
 
     private final ChatService ollama;
 
+    private final CommandVerify commandVerify;
+
     private final ConcurrentHashMap<Long, UserWindow> userWindows = new ConcurrentHashMap<> ();
+    private ConcurrentHashMap<Long, State> userState = new ConcurrentHashMap<>();
+    private ConcurrentHashMap<Long, TempCost> userDraft = new ConcurrentHashMap<>();
 
     private Boolean chatValid = Boolean.TRUE;
+//    List<String> cmds = Arrays.asList ("/costs","/ask","/opt","/cat");
+
+
 
     @Override
     public void onUpdateReceived(Update update) {
@@ -52,29 +63,132 @@ public class ChatOllamaTelegramBot extends TelegramLongPollingBot {
             return;
         }
 
+
+
         chatId = update.getMessage ().getChatId ();
         messsageText = update.getMessage ().getText ();
 
-        chatHasToStartWithAsk (messsageText, chatId);
-        chatStartsWithOpt(messsageText, chatId);
+
+        if(!commandVerify.verifyIfValidCommand (messsageText) && userState.get(chatId) == null ){
+            chatValid = Boolean.FALSE;
+            sendText (chatId, "Digite /ask <sua_pergunta> - Para enviar uma pergunta.");
+            sendText (chatId, "Digite /opt - Para listar operações disponíveis");
+            return;
+        }
+
+        if (messsageText.startsWith ("/opt")) {
+            sendText (chatId,
+                    """
+              /ask - Fazer pergunta ao chat.
+              /costs - Inicia a entrada de uma nova despesa.
+              /cat - Lista das categorias disponíveis.
+              """);
+            return;
+        }
+
+        if (messsageText.startsWith ("/cat")) {
+
+            //aqui teria chamada ao banco
+            sendText(chatId, "Categorias disponíveis");
+            sendText (chatId,
+                    "Casa\n"
+                    + "Comida\n"
+                    + "Transporte\n"
+            );
+            return;
+        }
+
+
+        if (messsageText.startsWith ("/costs")) {
+            //O Start já foi dado, logo o proximo evento é perguntar a descricao da despesa
+            //esse valor vai ser inicializado na Memoria local
+            userState.put (chatId, State.ASK_DESCRIPTION);
+            userDraft.put (chatId, new TempCost ());
+
+            sendText (chatId, "1 - Descrição do custo:");
+            return;
+        }
+
         rateLimitExceeds (chatId);
-
-        // remove "/ask" e todos os espaços que houverem entre a string
-        promptWasSent(messsageText, chatId);
-
         //mostra efeito de processamento enquanto a mensagem não é enviada.
         sendTypingAction (chatId);
 
-        try{
-            if(chatValid){
-                String answer = ollama.ask (normalizePrompt (messsageText));
-                sendText (chatId, answer);
-            }
-        }catch (Exception e){
-            log.info ("Failed to get a response from Ollama:{}", e.getMessage ());
-            sendText (chatId, "Algo deu errado ao contatar LLM. Tente novamente em alguns instantes.");
-            return;
+        //máquina de estado
+        //pega o estado que foi inicializado no /costs ou START
+        switch (userState.getOrDefault (chatId, State.STARSTART)){
+            case ASK_DESCRIPTION:
+                userDraft.get(chatId).description = messsageText;
+                //joga o estado para o próximo
+                userState.put(chatId, State.ASK_VALUE);
+                sendText(chatId, "2 - Valor do custo:");
+                break;
+
+            case ASK_VALUE:
+                //pergunta se foi parcelado
+                userDraft.get(chatId).value = Double.valueOf(messsageText);
+                userState.put(chatId, State.ASK_IS_INSTALLMENT);
+                sendText(chatId, "3 - Parcelado? (sim/não)");
+                break;
+
+            case ASK_IS_INSTALLMENT:
+                boolean isInstallment = messsageText.equalsIgnoreCase ("sim");
+                //é parcelado
+                userDraft.get (chatId).installment = isInstallment;
+
+                if(isInstallment){
+                    //vai para a pergunta de quantas vezes
+                    userState.put (chatId, State.ASK_INSTALLMENT_TIMES);
+                    sendText (chatId, "Quantas vezes?");
+
+                } else {
+                    //se não pergunta logo pela categoria
+                    userState.put (chatId, State.ASK_DESCRIPTION);
+                    sendText (chatId, "4 - Categoria");
+                }
+                break;
+
+            case ASK_INSTALLMENT_TIMES:
+                //ja inicia incluindo a quantidade de parcelas
+                userDraft.get (chatId).installmentTimes = Integer.valueOf (messsageText);
+                userState.put (chatId, State.ASK_CATEGORY);
+                sendText(chatId, "4 - Categoria:");
+                break;
+
+            case ASK_CATEGORY:
+                userDraft.get (chatId).category = messsageText;
+                //já entra em estado payment mode quando o usuário retornar
+                userState.put (chatId, State.ASK_PAYMENT_MODE);
+                sendText(chatId, "5 - Modo de pagamento:");
+                break;
+
+                //estado final
+            case ASK_PAYMENT_MODE:
+                    userDraft.get (chatId).paymentMode = messsageText;
+                    userState.put (chatId, State.FINISHED);
+
+                sendText(chatId, "✔ Custo cadastrado com sucesso!");
+                cleanupState (chatId);
+                break;
+
         }
+
+//        chatHasToStartWithAsk (messsageText, chatId);
+//        chatStartsWithOpt(messsageText, chatId);
+//        rateLimitExceeds (chatId);
+
+        // remove "/ask" e todos os espaços que houverem entre a string
+//        promptWasSent(messsageText, chatId);
+//
+//        try{
+//            if(chatValid){
+//                String answer = ollama.ask (normalizePrompt (messsageText));
+//                sendText (chatId, answer);
+//            }
+//        }catch (Exception e){
+//            log.info ("Failed to get a response from Ollama:{}", e.getMessage ());
+//            sendText (chatId, "Algo deu errado ao contatar LLM. Tente novamente em alguns instantes.");
+//            return;
+//        }
 
 
     }
@@ -192,6 +306,11 @@ public class ChatOllamaTelegramBot extends TelegramLongPollingBot {
     @Override
     public String getBotToken() {
         return this.botToken;
+    }
+
+    private void cleanupState(Long chatId) {
+        userState.remove(chatId);
+        userDraft.remove(chatId);
     }
 
     private record UserWindow(Instant windowStart, int counter){};
